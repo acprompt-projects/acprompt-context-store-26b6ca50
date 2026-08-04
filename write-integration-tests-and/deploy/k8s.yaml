@@ -1,0 +1,237 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ctx-store-config
+data:
+  STORE_BACKEND: "sqlite"
+  STORE_PATH: "/data/context.db"
+  LOG_LEVEL: "info"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: context-store
+  labels:
+    app: context-store
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: context-store
+  template:
+    metadata:
+      labels:
+        app: context-store
+    spec:
+      containers:
+        - name: context-store
+          image: acprompt/context-store:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+           : [configMapRef: {name: ctx-store-config}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: {cpu: "100m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: context-store
+spec:
+  selector:
+    app: context-store
+  ports:
+    - port: 80
+      targetPort: 8080
+  type: ClusterIP
+===
+ACP_EOF===
+===ACP_FILE: write-integration-tests-and/deploy/k8s.yaml===
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ctx-store-config
+data:
+  STORE_BACKEND: "sqlite"
+  STORE_PATH: "/data/context.db"
+  LOG_LEVEL: "info"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: context-store
+  labels:
+    app: context-store
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: context-store
+  template:
+    metadata:
+      labels:
+        app: context-store
+    spec:
+      containers:
+        - name: context-store
+          image: acprompt/context-store:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: ctx-store-config
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: context-store
+spec:
+  selector:
+    app: context-store
+  ports:
+    - port: 80
+      targetPort: 8080
+  type: ClusterIP
+===
+ACP_EOF===
+===ACP_FILE: write-integration-tests-and/docs/API.md===
+# Context Store API
+
+Base path: `/v1`
+
+## Health
+
+`GET /health` → `{ "status": "ok" }`
+
+## Create Context
+
+`POST /v1/context`
+
+```json
+{
+  "project_id": "my-app",
+  "namespace": "decisions",
+  "key": "arch-choice",
+  "value": { "db": "postgres" },
+  "metadata": { "agent": "architect", "session": "s1" }
+}
+```
+→ `201` `{ "key": "arch-choice", "revision": 1, "created_at": "..." }`
+
+## Retrieve Context
+
+`GET /v1/context/{project_id}/{namespace}/{key}`
+
+→ `200` `{ "key": "...", "value": {...}, "revision": 1, "metadata": {...} }`
+
+## Update Context
+
+`PUT /v1/context`
+
+Same body as create. Revision increments automatically.
+
+→ `200` `{ "key": "...", "revision": 2 }`
+
+## Delete Context
+
+`DELETE /v1/context/{project_id}/{namespace}/{key}` → `204`
+
+## List by Namespace
+
+`GET /v1/context/{project_id}/{namespace}`
+
+→ `200` `{ "items": [ ... ] }`
+
+## Revision History
+
+`GET /v1/context/{project_id}/{namespace}/{key}/history`
+
+→ `200` `{ "revisions": [ { "revision": 1, "value": ..., "timestamp": "..." }, ... ] }`
+
+## Bulk Create
+
+`POST /v1/context/bulk`
+
+```json
+{
+  "project_id": "my-app",
+  "namespace": "artifacts",
+  "items": [ { "key": "schema-v1", "value": {...} } ],
+  "metadata": { "agent": "migrator" }
+}
+```
+→ `201` `{ "created": 1 }`
+
+## Sync Pull
+
+`POST /v1/sync/pull`
+
+```json
+{ "project_id": "my-app", "since_revision": 0 }
+```
+→ `200` `{ "changes": [ ... ], "latest_revision": 5 }`
+
+## Sync Push (optimistic concurrency)
+
+`POST /v1/sync/push`
+
+```json
+{
+  "project_id": "my-app",
+  "namespace": "decisions",
+  "key": "lang",
+  "value": "python",
+  "base_revision": 1,
+  "metadata": { "agent": "dev1" }
+}
+```
+→ `201` on success, `409` on conflict (stale base_revision)
+
+## Configuration
+
+| Env Var | Default | Description |
+|---------|---------|-------------|
+| STORE_BACKEND | sqlite | Storage backend (sqlite, postgres) |
+| STORE_PATH | /data/context.db | Path for sqlite |
+| LOG_LEVEL | info | Logging level |
+| PORT | 8080 | HTTP port |
